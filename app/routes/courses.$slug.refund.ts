@@ -16,7 +16,6 @@ import {
 } from "~/db/schema";
 import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { parseFormData, parseParams } from "~/lib/validation";
-import { getDiscountForCountry } from "~/lib/ppp";
 import { formatPrice } from "~/lib/utils";
 
 const REFUND_WINDOW_DAYS = 14;
@@ -58,14 +57,14 @@ function getLessonIdsForCourse(courseId: number): number[] {
   return rows.map((row) => row.id);
 }
 
-function getOpenRefund(purchaseId: number) {
+function getOpenRefundRequest(purchaseId: number) {
   return db
     .select()
     .from(refunds)
     .where(
       and(
         eq(refunds.purchaseId, purchaseId),
-        eq(refunds.status, RefundStatus.Requested)
+        eq(refunds.status, RefundStatus.Open)
       )
     )
     .get();
@@ -102,7 +101,7 @@ function buildRefundRequestEmail(input: {
       `Hi ${input.learnerName},`,
       "",
       `We have your refund request for "${input.courseTitle}".`,
-      `The refund would be ${formatPrice(input.amount)}, the amount you paid.`,
+      `The refund is for ${formatPrice(input.amount)}, the amount you paid.`,
       "",
       "Our team reviews every refund request by hand. You do not need to do anything else — we will email you again when it is done.",
       "",
@@ -141,8 +140,8 @@ export async function action({ params, request }: Route.ActionArgs) {
     throw data("You have not bought this course.", { status: 403 });
   }
 
-  if (getOpenRefund(purchase.id)) {
-    throw data("You already have a refund request open for this course.", {
+  if (getOpenRefundRequest(purchase.id)) {
+    throw data("You already have an open refund request on this purchase.", {
       status: 409,
     });
   }
@@ -195,15 +194,10 @@ export async function action({ params, request }: Route.ActionArgs) {
   }
 
   if (watchedSeconds >= MAX_WATCHED_HOURS * 60 * 60) {
-    throw data("You have watched too much of this course to get a refund.", {
+    throw data("You have watched too much of this course to request a refund.", {
       status: 403,
     });
   }
-
-  // A purchase made at a purchasing-power price is given back at that price,
-  // not at the list price of the course.
-  const pppDiscount = getDiscountForCountry(purchase.country);
-  const refundableAmount = pppDiscount > 0 ? purchase.amountPaid : course.price;
 
   const formData = await request.formData();
   const parsed = parseFormData(formData, refundActionSchema);
@@ -216,7 +210,7 @@ export async function action({ params, request }: Route.ActionArgs) {
     .insert(refunds)
     .values({
       purchaseId: purchase.id,
-      status: RefundStatus.Requested,
+      status: RefundStatus.Open,
       reason: parsed.data.reason,
     })
     .returning()
@@ -226,7 +220,7 @@ export async function action({ params, request }: Route.ActionArgs) {
     learnerName: learner.name,
     learnerEmail: learner.email,
     courseTitle: course.title,
-    amount: refundableAmount,
+    amount: purchase.amountPaid,
   });
 
   console.log(
